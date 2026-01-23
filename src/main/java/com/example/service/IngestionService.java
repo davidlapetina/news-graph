@@ -3,25 +3,21 @@ package com.example.service;
 import com.example.config.RssConfig;
 import com.example.model.ExtractedGraph;
 import com.example.model.NewsItem;
-import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.logging.Logger;
-
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
 public class IngestionService {
 
     private static final Logger LOG = Logger.getLogger(IngestionService.class);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    @Inject
+    ManagedExecutor executor;
 
     @Inject
     RssFetcher fetcher;
@@ -33,24 +29,11 @@ public class IngestionService {
     GraphService graphService;
 
     void onStart(@Observes StartupEvent ev) {
-        LOG.info("News Graph POC started - ingestion will run every 10 minutes");
-        // Run initial ingestion async in background
-        executor.submit(this::ingest);
+        LOG.info("News Graph POC started - initial ingestion in 5 seconds, then every 60 minutes");
     }
 
-    @PreDestroy
-    void shutdown() {
-        executor.shutdown();
-        try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
-                executor.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            executor.shutdownNow();
-        }
-    }
-
-    @Scheduled(every = "60m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    // Initial run after 5 seconds delay, then every 60 minutes
+    @Scheduled(every = "60m", delayed = "5s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledIngest() {
         executor.submit(this::ingest);
     }
