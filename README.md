@@ -25,12 +25,22 @@ This project ingests news articles from RSS feeds, uses a Large Language Model (
 
 ## Features
 
-- **RSS Feed Ingestion**: Fetches news from 5 configurable RSS feeds
+- **RSS Feed Ingestion**: Fetches news from 5 configurable RSS feeds (BBC, Guardian, NPR, Al Jazeera)
 - **LLM Entity Extraction**: Uses an LLM to extract entities (Companies, Governments, People, etc.) and relationships from news articles
+- **Entity Resolution**: Multi-strategy deduplication using:
+  - Alias table lookup (Redis-persisted)
+  - Fuzzy matching (Jaro-Winkler similarity)
+  - LLM-based disambiguation for uncertain cases
 - **Graph Storage**: Stores entities and relationships in FalkorDB using Cypher queries
-- **Web Visualization**: Interactive graph visualization using Cytoscape.js
-- **Scheduled Updates**: Automatically refreshes feeds on a configurable schedule
-- **REST API**: Exposes graph data via REST endpoints
+- **Web Visualization**: Interactive graph visualization using Cytoscape.js with:
+  - Search by entity name
+  - Filter by entity type
+  - Clickable legend to toggle visibility
+  - Entity detail sidebar
+  - Trending entities panel
+  - Node highlighting and focus
+- **Scheduled Updates**: Automatically refreshes feeds every 10 minutes
+- **REST API**: Full-featured API for graph queries, search, and filtering
 
 ## Tech Stack
 
@@ -94,12 +104,33 @@ llm.model=llama3.2
 
 ## REST API
 
+### Core Endpoints
+
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/graph/latest` | GET | Get latest news with extracted entities |
 | `/api/graph/stats` | GET | Get graph statistics |
 | `/api/graph/entities` | GET | List all entities |
 | `/api/graph/refresh` | POST | Trigger manual ingestion |
+| `/api/graph/path/{newsId}` | GET | Get entity paths from a news item |
+
+### Search & Filter Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/graph/search?q=&type=&limit=` | GET | Search entities by name with optional type filter |
+| `/api/graph/neighbors/{entityName}` | GET | Get connected entities and related news |
+| `/api/graph/path-between?from=&to=&maxHops=` | GET | Find shortest path between two entities |
+| `/api/graph/trending?limit=` | GET | Get most mentioned entities |
+| `/api/graph/by-type/{type}?limit=` | GET | Filter entities by type |
+| `/api/graph/types` | GET | Get entity type counts |
+
+### Alias Management Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/graph/aliases` | GET | Get all learned aliases |
+| `/api/graph/aliases` | POST | Add a new alias mapping (body: `{alias, canonical}`) |
 
 ## Entity Types
 
@@ -135,6 +166,7 @@ src/main/java/com/example/
 │   ├── RssFetcher.java         # RSS feed parser
 │   ├── LlmExtractor.java       # LLM integration
 │   ├── GraphService.java       # FalkorDB client
+│   ├── EntityResolver.java     # Entity deduplication
 │   └── IngestionService.java   # Scheduled ingestion
 └── resource/
     └── GraphResource.java      # REST API
@@ -153,9 +185,18 @@ This is a POC with intentional simplifications:
 - No authentication/authorization
 - No persistent storage configuration
 - Basic error handling
-- Single-threaded LLM processing
+- Async but sequential LLM processing
 - No rate limiting on RSS feeds
-- Simplified Cypher queries
+- Entity extraction quality depends on the LLM model used
+
+## Roadmap
+
+See [todo.md](todo.md) for planned features including:
+- Time-based filtering
+- Impact/sentiment scoring
+- Graph export
+- Real-time updates via SSE
+- Entity clustering
 
 ## License
 

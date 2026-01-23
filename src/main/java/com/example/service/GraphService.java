@@ -7,13 +7,15 @@ import com.example.model.RelationEdge;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 
-import java.text.SimpleDateFormat;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +25,9 @@ import java.util.Map;
 public class GraphService {
 
     private static final Logger LOG = Logger.getLogger(GraphService.class);
+
+    @Inject
+    EntityResolver entityResolver;
 
     @ConfigProperty(name = "falkordb.host", defaultValue = "localhost")
     String host;
@@ -34,7 +39,7 @@ public class GraphService {
     String graphName;
 
     private JedisPool jedisPool;
-    private final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     @PostConstruct
     void init() {
@@ -60,14 +65,51 @@ public class GraphService {
 
     public void store(NewsItem item, ExtractedGraph graph) {
         createNewsNode(item);
-        graph.entities().forEach(this::mergeEntity);
-        graph.relations().forEach(rel -> mergeRelation(item, rel));
-        linkNewsToEntities(item, graph.entities());
+
+        // Get existing entities for resolution
+        List<String> existingEntities = getExistingEntityNames();
+
+        // Resolve and store entities
+        Map<String, String> resolvedNames = new HashMap<>();
+        for (EntityNode entity : graph.entities()) {
+            String resolved = entityResolver.resolve(entity.name(), entity.type(), existingEntities);
+            resolvedNames.put(entity.name(), resolved);
+            mergeEntity(new EntityNode(resolved, entity.type()), entity.name());
+            // Add to existing for subsequent resolutions
+            if (!existingEntities.contains(resolved)) {
+                existingEntities.add(resolved);
+            }
+        }
+
+        // Store relations with resolved names
+        for (RelationEdge rel : graph.relations()) {
+            String resolvedSource = resolvedNames.getOrDefault(rel.source(), rel.source());
+            String resolvedTarget = resolvedNames.getOrDefault(rel.target(), rel.target());
+            mergeRelation(new RelationEdge(resolvedSource, resolvedTarget, rel.type()));
+        }
+
+        // Link news to resolved entities
+        linkNewsToEntities(item, resolvedNames.values().stream().toList());
+    }
+
+    public List<String> getExistingEntityNames() {
+        List<Object> results = query("MATCH (e) WHERE NOT e:NewsEvent RETURN e.name AS name LIMIT 1000");
+        // Return mutable list so we can add new entities during resolution
+        return new ArrayList<>(results.stream()
+            .filter(r -> r instanceof Map)
+            .map(r -> {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> row = (Map<String, Object>) r;
+                Object name = row.get("name");
+                return name != null ? name.toString() : null;
+            })
+            .filter(name -> name != null && !name.isBlank())
+            .toList());
     }
 
     private void createNewsNode(NewsItem item) {
         String publishedAt = item.publishedDate() != null
-            ? dateFormat.format(item.publishedDate())
+            ? DATE_FORMAT.format(item.publishedDate().toInstant().atZone(ZoneId.systemDefault()).toLocalDateTime())
             : "";
 
         String query = """
@@ -83,17 +125,19 @@ public class GraphService {
         ));
     }
 
-    private void mergeEntity(EntityNode entity) {
-        String query = "MERGE (e:" + entity.type() + " {name: $name})";
-        executeQuery(query, Map.of("name", entity.name()));
+    private void mergeEntity(EntityNode entity, String originalName) {
+        String safeType = validateLabel(entity.type());
+        String query = "MERGE (e:" + safeType + " {name: $name}) ON CREATE SET e.aliases = [$original]";
+        executeQuery(query, Map.of("name", entity.name(), "original", originalName));
     }
 
-    private void mergeRelation(NewsItem item, RelationEdge relation) {
+    private void mergeRelation(RelationEdge relation) {
+        String safeRelType = validateLabel(relation.type());
         String query = """
             MATCH (source {name: $source})
             MATCH (target {name: $target})
             MERGE (source)-[r:%s]->(target)
-            """.formatted(relation.type());
+            """.formatted(safeRelType);
 
         executeQuery(query, Map.of(
             "source", relation.source(),
@@ -101,8 +145,8 @@ public class GraphService {
         ));
     }
 
-    private void linkNewsToEntities(NewsItem item, List<EntityNode> entities) {
-        for (EntityNode entity : entities) {
+    private void linkNewsToEntities(NewsItem item, List<String> entityNames) {
+        for (String entityName : entityNames) {
             String query = """
                 MATCH (n:NewsEvent {id: $newsId})
                 MATCH (e {name: $entityName})
@@ -110,7 +154,7 @@ public class GraphService {
                 """;
             executeQuery(query, Map.of(
                 "newsId", item.id(),
-                "entityName", entity.name()
+                "entityName", entityName
             ));
         }
     }
@@ -146,19 +190,64 @@ public class GraphService {
     private String substituteParams(String query, Map<String, Object> params) {
         String result = query;
         for (Map.Entry<String, Object> entry : params.entrySet()) {
-            String value = escapeString(entry.getValue().toString());
-            result = result.replace("$" + entry.getKey(), "'" + value + "'");
+            Object val = entry.getValue();
+            String escaped;
+            if (val == null) {
+                escaped = "null";
+            } else if (val instanceof Number) {
+                escaped = val.toString();
+            } else if (val instanceof Boolean) {
+                escaped = val.toString();
+            } else {
+                escaped = "'" + escapeCypherString(val.toString()) + "'";
+            }
+            result = result.replace("$" + entry.getKey(), escaped);
         }
         return result;
     }
 
-    private String escapeString(String value) {
-        return value
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r");
+    /**
+     * Escape string for safe inclusion in Cypher query.
+     * Handles all special characters that could break out of string literals.
+     */
+    private String escapeCypherString(String value) {
+        if (value == null) return "";
+        StringBuilder sb = new StringBuilder(value.length() + 16);
+        for (char c : value.toCharArray()) {
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '\'' -> sb.append("\\'");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\0' -> sb.append(""); // Skip null chars
+                default -> {
+                    // Skip other control characters
+                    if (c >= 32 || c == '\n' || c == '\r' || c == '\t') {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Validate that a label/type name is safe for use in Cypher.
+     * Labels must be alphanumeric with underscores only.
+     */
+    private String validateLabel(String label) {
+        if (label == null || label.isBlank()) {
+            throw new IllegalArgumentException("Label cannot be null or blank");
+        }
+        // Only allow alphanumeric and underscore
+        if (!label.matches("^[a-zA-Z][a-zA-Z0-9_]*$")) {
+            throw new IllegalArgumentException("Invalid label: " + label + ". Must be alphanumeric starting with letter.");
+        }
+        return label;
     }
 
     @SuppressWarnings("unchecked")

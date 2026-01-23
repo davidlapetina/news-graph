@@ -17,13 +17,12 @@ public class RssFetcher {
     private static final Logger LOG = Logger.getLogger(RssFetcher.class);
 
     public List<NewsItem> fetch(String url) {
-        try {
-            SyndFeed feed = new SyndFeedInput()
-                .build(new XmlReader(new URL(url)));
+        try (XmlReader reader = new XmlReader(new URL(url))) {
+            SyndFeed feed = new SyndFeedInput().build(reader);
 
             return feed.getEntries().stream()
                 .map(e -> new NewsItem(
-                    e.getUri(),
+                    e.getUri() != null ? e.getUri() : e.getLink(),
                     e.getTitle(),
                     e.getDescription() != null
                         ? e.getDescription().getValue()
