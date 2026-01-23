@@ -106,6 +106,18 @@ public class EntityResolver {
         aliasTable.put("cpi", "Consumer Price Index");
         aliasTable.put("ppi", "Producer Price Index");
         aliasTable.put("pce", "Personal Consumption Expenditures");
+
+        // Political Figures (common shorthand references)
+        aliasTable.put("trump", "Donald Trump");
+        aliasTable.put("biden", "Joe Biden");
+        aliasTable.put("president trump", "Donald Trump");
+        aliasTable.put("president biden", "Joe Biden");
+        aliasTable.put("musk", "Elon Musk");
+        aliasTable.put("bezos", "Jeff Bezos");
+        aliasTable.put("zuckerberg", "Mark Zuckerberg");
+        aliasTable.put("cook", "Tim Cook");
+        aliasTable.put("nadella", "Satya Nadella");
+        aliasTable.put("pichai", "Sundar Pichai");
     }
 
     /**
@@ -228,10 +240,28 @@ public class EntityResolver {
 
     /**
      * Calculate similarity using Jaro-Winkler algorithm (better for names than Levenshtein)
+     * Also handles substring matching for cases like "Trump" vs "Donald Trump"
      */
     private double calculateSimilarity(String s1, String s2) {
         if (s1.equals(s2)) return 1.0;
         if (s1.isEmpty() || s2.isEmpty()) return 0.0;
+
+        // Check for substring match (min 4 chars to avoid false positives)
+        // If shorter string is contained in longer, boost similarity
+        String shorter = s1.length() <= s2.length() ? s1 : s2;
+        String longer = s1.length() > s2.length() ? s1 : s2;
+
+        if (shorter.length() >= 4 && longer.contains(shorter)) {
+            // If it's a last name match in a full name, high confidence
+            String[] longerParts = longer.split("\\s+");
+            for (String part : longerParts) {
+                if (part.equalsIgnoreCase(shorter)) {
+                    return 0.95; // Very high match for last name matching
+                }
+            }
+            // General substring match
+            return 0.85;
+        }
 
         // Use Jaro-Winkler similarity
         return jaroWinklerSimilarity(s1, s2);

@@ -127,7 +127,13 @@ public class GraphService {
 
     private void mergeEntity(EntityNode entity, String originalName) {
         String safeType = validateLabel(entity.type());
-        String query = "MERGE (e:" + safeType + " {name: $name}) ON CREATE SET e.aliases = [$original]";
+        // First, merge on Entity base label (name-based deduplication)
+        // Then add the specific type as an additional label
+        String query = """
+            MERGE (e:Entity {name: $name})
+            ON CREATE SET e.aliases = [$original]
+            SET e:%s
+            """.formatted(safeType);
         executeQuery(query, Map.of("name", entity.name(), "original", originalName));
     }
 
